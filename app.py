@@ -4,8 +4,12 @@ from bs4 import BeautifulSoup
 import re
 import datetime
 import os
+from notion_client import Client as NotionClient
 
 app = Flask(__name__)
+
+NOTION_TOKEN = os.environ.get("NOTION_TOKEN", "")
+NOTION_DATABASE_ID = os.environ.get("NOTION_DATABASE_ID", "")
 
 def scrape_travel_info(url):
     headers = {
@@ -90,7 +94,75 @@ def scrape():
     days, msg = scrape_travel_info(url)
     if not days:
         return jsonify(status="error", message=msg)
-    return jsonify(status="success", html_output=format_html_output(days))
+    return jsonify(status="success", html_output=format_html_output(days), days=days)
+
+def build_notion_blocks(days):
+    """Convert scraped days into Notion block children."""
+    blocks = []
+    for d in days:
+        # Day heading
+        blocks.append({
+            "object": "block",
+            "type": "heading_2",
+            "heading_2": {
+                "rich_text": [{"type": "text", "text": {"content": f"{d['日期']}　{d['景點']}"}}]
+            }
+        })
+        # Meals as bulleted list
+        for label, key in [("早餐", "早餐"), ("中餐", "中餐"), ("晚餐", "晚餐")]:
+            blocks.append({
+                "object": "block",
+                "type": "bulleted_list_item",
+                "bulleted_list_item": {
+                    "rich_text": [{"type": "text", "text": {"content": f"{label}：{d[key]}"}}]
+                }
+            })
+        # Divider between days
+        blocks.append({"object": "block", "type": "divider", "divider": {}})
+    return blocks
+
+
+@app.route('/save-to-notion', methods=['POST'])
+def save_to_notion():
+    if not NOTION_TOKEN:
+        return jsonify(status="error", message="未設定 NOTION_TOKEN 環境變數")
+    if not NOTION_DATABASE_ID:
+        return jsonify(status="error", message="未設定 NOTION_DATABASE_ID 環境變數")
+
+    data = request.get_json()
+    title = data.get("title", "PAC 行程")
+    days = data.get("days", [])
+    if not days:
+        return jsonify(status="error", message="沒有行程資料可存入")
+
+    try:
+        notion = NotionClient(auth=NOTION_TOKEN)
+        blocks = build_notion_blocks(days)
+
+        # Notion API accepts max 100 blocks per request; split if needed
+        page = notion.pages.create(
+            parent={"database_id": NOTION_DATABASE_ID},
+            properties={
+                "Name": {
+                    "title": [{"text": {"content": title}}]
+                }
+            },
+            children=blocks[:100]
+        )
+        page_id = page["id"]
+
+        # Append remaining blocks if any
+        for i in range(100, len(blocks), 100):
+            notion.blocks.children.append(
+                block_id=page_id,
+                children=blocks[i:i+100]
+            )
+
+        page_url = page.get("url", "")
+        return jsonify(status="success", message="已成功存入 Notion", url=page_url)
+    except Exception as e:
+        return jsonify(status="error", message=f"Notion 錯誤：{str(e)}")
+
 
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))

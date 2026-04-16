@@ -14,12 +14,27 @@
             <button class="btn btn-primary" type="submit">轉換</button>
         </div>
     </form>
+
+    <div id="notion-bar" class="mb-3" style="display:none;">
+        <div class="input-group">
+            <input type="text" class="form-control" id="notion-title" placeholder="Notion 頁面標題（可自訂）">
+            <button class="btn btn-dark" onclick="saveToNotion()">存入 Notion</button>
+        </div>
+        <div id="notion-result" class="mt-2"></div>
+    </div>
+
     <div id="result"></div>
 </div>
 
 <script>
+let scrapedDays = null;
+
 function sendForm(e) {
     e.preventDefault();
+    scrapedDays = null;
+    document.getElementById("notion-bar").style.display = "none";
+    document.getElementById("notion-result").innerHTML = "";
+
     const url = document.getElementById("url").value;
     fetch('/scrape', {
         method: 'POST',
@@ -29,11 +44,45 @@ function sendForm(e) {
         const result = document.getElementById("result");
         if (data.status === "success") {
             result.innerHTML = data.html_output;
+            scrapedDays = data.days;
+
+            // Pre-fill Notion title from URL (last path segment)
+            try {
+                const parts = url.split('/').filter(Boolean);
+                document.getElementById("notion-title").value = decodeURIComponent(parts[parts.length - 1]) || "PAC 行程";
+            } catch (_) {
+                document.getElementById("notion-title").value = "PAC 行程";
+            }
+            document.getElementById("notion-bar").style.display = "block";
         } else {
             result.innerHTML = '<div class="alert alert-danger">' + data.message + '</div>';
         }
     });
     return false;
+}
+
+function saveToNotion() {
+    if (!scrapedDays) return;
+    const title = document.getElementById("notion-title").value || "PAC 行程";
+    const notionResult = document.getElementById("notion-result");
+    notionResult.innerHTML = '<span class="text-muted">存入中…</span>';
+
+    fetch('/save-to-notion', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({title: title, days: scrapedDays})
+    }).then(r => r.json()).then(data => {
+        if (data.status === "success") {
+            let html = '<div class="alert alert-success mb-0">' + data.message;
+            if (data.url) {
+                html += ' <a href="' + data.url + '" target="_blank" rel="noopener">開啟頁面</a>';
+            }
+            html += '</div>';
+            notionResult.innerHTML = html;
+        } else {
+            notionResult.innerHTML = '<div class="alert alert-danger mb-0">' + data.message + '</div>';
+        }
+    });
 }
 </script>
 </body>
